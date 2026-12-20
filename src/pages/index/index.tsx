@@ -57,7 +57,10 @@ export default function Index() {
       const order = created.result as { ok: boolean, outTradeNo?: string, mock?: boolean, paymentOrder?: Record<string, unknown>, error?: string }
       if (!order.ok || !order.outTradeNo) throw new Error(order.error || '订单创建失败')
       const requestVirtualPayment = typeof wx !== 'undefined' ? wx.requestVirtualPayment : undefined
-      if (!order.mock && order.paymentOrder && requestVirtualPayment) await new Promise((resolve, reject) => requestVirtualPayment({ ...(order.paymentOrder as object), success: resolve, fail: reject }))
+      if (!order.mock) {
+        if (!order.paymentOrder || !requestVirtualPayment) throw new Error('当前环境不支持微信虚拟支付或支付配置不完整')
+        await new Promise((resolve, reject) => requestVirtualPayment({ ...(order.paymentOrder as object), success: resolve, fail: reject }))
+      }
       const confirmed = await Taro.cloud.callFunction({ name: 'payment', data: { action: 'query', outTradeNo: order.outTradeNo } })
       const paid = confirmed.result as { ok: boolean, paid?: boolean, error?: string }
       if (!paid.ok || !paid.paid) throw new Error(paid.error || '支付尚未确认')
