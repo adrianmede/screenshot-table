@@ -1,0 +1,12 @@
+{
+  "description": "截图变表格",
+  "packOptions": { "ignore": [] },
+  "setting": { "urlCheck": false, "es6": true, "minified": true, "postcss": true, "minifyWXSS": true, "minifyWXML": true, "compileHotReLoad": true },
+  "compileType": "miniprogram",
+  "libVersion": "3.6.5",
+  "appid": "请替换为你的小程序 AppID",
+  "projectname": "screenshot-table",
+  "miniprogramRoot": "dist/",
+  "cloudfunctionRoot": "cloudfunctions/",
+  "condition": {}
+}

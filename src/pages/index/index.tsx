@@ -6,10 +6,28 @@ import './index.scss'
 type Row = string[]
 type Result = { headers: string[], rows: Row[], confidence: number, reviewRequired: boolean }
 
-const toXls = (result: Result) => {
-  const esc = (value: string) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-  const rows = [result.headers, ...result.rows].map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')
-  return `\ufeff<html><meta charset="utf-8"><table>${rows}</table></html>`
+const utf8 = (value: string) => { const encoded = encodeURIComponent(value); const bytes: number[] = []; for (let index = 0; index < encoded.length; index += 1) { if (encoded[index] === '%') { bytes.push(Number.parseInt(encoded.slice(index + 1, index + 3), 16)); index += 2 } else bytes.push(encoded.charCodeAt(index)) } return Uint8Array.from(bytes) }
+const joinBytes = (parts: Uint8Array[]) => { const size = parts.reduce((sum, part) => sum + part.length, 0); const output = new Uint8Array(size); let offset = 0; parts.forEach((part) => { output.set(part, offset); offset += part.length }); return output }
+const put16 = (buffer: Uint8Array, offset: number, value: number) => { buffer[offset] = value & 255; buffer[offset + 1] = (value >>> 8) & 255 }
+const put32 = (buffer: Uint8Array, offset: number, value: number) => { buffer[offset] = value & 255; buffer[offset + 1] = (value >>> 8) & 255; buffer[offset + 2] = (value >>> 16) & 255; buffer[offset + 3] = (value >>> 24) & 255 }
+const crc32 = (data: Uint8Array) => { let crc = 0xffffffff; for (const byte of data) { crc ^= byte; for (let bit = 0; bit < 8; bit += 1) crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0) } return (crc ^ 0xffffffff) >>> 0 }
+const createZip = (files: { name: string, content: string }[]) => {
+  const locals: Uint8Array[] = []; const centrals: Uint8Array[] = []; let offset = 0
+  files.forEach((file) => { const name = utf8(file.name); const data = utf8(file.content); const crc = crc32(data); const local = new Uint8Array(30); put32(local, 0, 0x04034b50); put16(local, 4, 20); put16(local, 6, 0x800); put16(local, 8, 0); put32(local, 14, crc); put32(local, 18, data.length); put32(local, 22, data.length); put16(local, 26, name.length); locals.push(local, name, data); const central = new Uint8Array(46); put32(central, 0, 0x02014b50); put16(central, 4, 20); put16(central, 6, 20); put16(central, 8, 0x800); put16(central, 10, 0); put32(central, 16, crc); put32(central, 20, data.length); put32(central, 24, data.length); put16(central, 28, name.length); put32(central, 42, offset); centrals.push(central, name); offset += local.length + name.length + data.length })
+  const centralSize = centrals.reduce((sum, part) => sum + part.length, 0); const end = new Uint8Array(22); put32(end, 0, 0x06054b50); put16(end, 8, files.length); put16(end, 10, files.length); put32(end, 12, centralSize); put32(end, 16, offset); return joinBytes([...locals, ...centrals, end])
+}
+const toXlsx = (result: Result) => {
+  const esc = (value: string) => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;')
+  const col = (index: number) => { let value = ''; let current = index + 1; while (current) { const remainder = (current - 1) % 26; value = String.fromCharCode(65 + remainder) + value; current = Math.floor((current - 1) / 26) } return value }
+  const rows = [result.headers, ...result.rows].map((row, rowIndex) => `<row r="${rowIndex + 1}">${row.map((cell, columnIndex) => `<c r="${col(columnIndex)}${rowIndex + 1}" t="inlineStr"><is><t xml:space="preserve">${esc(cell)}</t></is></c>`).join('')}</row>`).join('')
+  const sheet = `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rows}</sheetData></worksheet>`
+  const workbook = '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="识别结果" sheetId="1" r:id="rId1"/></sheets></workbook>'
+  const contentTypes = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/><Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>'
+  const rootRels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/></Relationships>'
+  const workbookRels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>'
+  const core = '<?xml version="1.0" encoding="UTF-8"?><cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>截图识别结果</dc:title></cp:coreProperties>'
+  const app = '<?xml version="1.0" encoding="UTF-8"?><Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>截图变表格</Application></Properties>'
+  return createZip([{ name: '[Content_Types].xml', content: contentTypes }, { name: '_rels/.rels', content: rootRels }, { name: 'xl/workbook.xml', content: workbook }, { name: 'xl/_rels/workbook.xml.rels', content: workbookRels }, { name: 'xl/worksheets/sheet1.xml', content: sheet }, { name: 'docProps/core.xml', content: core }, { name: 'docProps/app.xml', content: app }])
 }
 
 export default function Index() {
@@ -42,11 +60,11 @@ export default function Index() {
 
   const download = async () => {
     if (!result) return
-    const filePath = `${Taro.env.USER_DATA_PATH}/截图变表格-${Date.now()}.xls`
+    const filePath = `${Taro.env.USER_DATA_PATH}/截图变表格-${Date.now()}.xlsx`
     try {
       const fs = Taro.getFileSystemManager()
-      fs.writeFileSync(filePath, toXls(result), 'utf8')
-      await Taro.openDocument({ filePath, fileType: 'xls', showMenu: true })
+      fs.writeFileSync(filePath, toXlsx(result).buffer as ArrayBuffer)
+      await Taro.openDocument({ filePath, fileType: 'xlsx', showMenu: true })
     } catch { setMessage('表格已生成，但当前微信版本不支持直接打开，请在文件管理中查看。') }
   }
 

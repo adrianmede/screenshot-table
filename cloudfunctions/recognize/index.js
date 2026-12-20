@@ -1,5 +1,5 @@
 const cloud = require('wx-server-sdk')
-const { entitlement, applyEntitlement, checkRateLimit, parseModelJson } = require('./core')
+const { reserveEntitlement, checkRateLimit, parseModelJson } = require('./core')
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV })
 const db = cloud.database()
 
@@ -16,18 +16,32 @@ async function zhipuRecognize(fileUrl) {
 exports.main = async (event) => {
   const wxContext = cloud.getWXContext(); const openid = wxContext.OPENID
   if (!event || typeof event.fileID !== 'string' || !event.fileID) return { ok: false, error: 'FILE_REQUIRED' }
-  const rateRef = db.collection('rate_limits').doc(openid)
-  const rateSnap = await rateRef.get().catch(() => ({ data: {} })); const rate = checkRateLimit(rateSnap.data || {})
-  if (!rate.allowed) return { ok: false, error: 'RATE_LIMITED' }
-  await rateRef.set({ data: { entries: rate.entries, updatedAt: db.serverDate() } }).catch(() => undefined)
-  const userRef = db.collection('users').doc(openid); const userSnap = await userRef.get().catch(() => ({ data: { freeUsed: 0, credits: 0 } })); const user = userSnap.data || {}
-  const access = entitlement(user)
-  if (!access.allowed) return { ok: false, error: 'PAYMENT_REQUIRED' }
+  let reserved = null
+  const reserve = async () => {
+    if (typeof db.runTransaction !== 'function') throw new Error('ATOMIC_RESERVATION_UNAVAILABLE')
+    return db.runTransaction(async (transaction) => {
+      const txRateRef = transaction.collection('rate_limits').doc(openid); const txUserRef = transaction.collection('users').doc(openid)
+      const rateSnap = await txRateRef.get().catch((error) => { if (isMissingDocument(error)) return { data: {} }; throw error }); const rate = checkRateLimit(rateSnap.data || {})
+      if (!rate.allowed) throw new Error('RATE_LIMITED')
+      const userSnap = await txUserRef.get().catch((error) => { if (isMissingDocument(error)) return { data: {} }; throw error }); const current = userSnap.data || { freeUsed: 0, credits: 0 }
+      const next = reserveEntitlement(current)
+      if (!next.allowed) throw new Error('PAYMENT_REQUIRED')
+      await txRateRef.set({ data: { entries: rate.entries, updatedAt: db.serverDate() } })
+      await txUserRef.set({ data: next.next })
+      return { reason: next.reason, remaining: next.reason === 'free' ? 3 - next.next.freeUsed : next.next.credits }
+    })
+  }
   try {
+    reserved = await reserve()
     const temp = await cloud.getTempFileURL({ fileList: [event.fileID] }); const url = temp.fileList?.[0]?.tempFileURL
     if (!url) throw new Error('FILE_URL_FAILED')
     const result = await zhipuRecognize(url)
-    await userRef.set({ data: applyEntitlement(user, access.reason) })
-    return { ok: true, result, usage: { reason: access.reason, remaining: access.remaining } }
+    return { ok: true, result, usage: reserved }
   } catch (error) { return { ok: false, error: error.message || 'RECOGNIZE_FAILED' } }
+  finally { await cloud.deleteFile({ fileList: [event.fileID] }).catch(() => undefined) }
+}
+
+function isMissingDocument(error) {
+  const text = String(error && (error.errCode || error.message) || '').toLowerCase()
+  return text.includes('not exist') || text.includes('not found') || text.includes('document_not_found')
 }
