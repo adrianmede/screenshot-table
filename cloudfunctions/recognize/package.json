@@ -2,5 +2,6 @@
   "name": "screenshot-table-recognize",
   "private": true,
   "engines": { "node": ">=18" },
-  "dependencies": { "wx-server-sdk": "^3.0.3" }
+  "dependencies": { "wx-server-sdk": "^3.0.4" },
+  "overrides": { "sax": "^1.4.1" }
 }

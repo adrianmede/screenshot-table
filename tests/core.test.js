@@ -1,10 +1,35 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { normalizeResult, parseModelJson, checkRateLimit, entitlement, reserveEntitlement, applyEntitlement, planByName, verifyPaymentOrder } = require('../src/core')
+const { normalizeResult, parseModelJson, checkRateLimit, reserveEntitlement } = require('../cloudfunctions/recognize/core')
 
-test('normalizes model table output and marks low confidence for review', () => { const result = normalizeResult({ headers: ['姓名', '金额'], rows: [['甲', '12']], confidence: 0.7 }); assert.deepEqual(result.headers, ['姓名', '金额']); assert.equal(result.reviewRequired, true) })
-test('parses fenced JSON from vision model', () => { assert.equal(parseModelJson('```json\n{"headers":["A"],"rows":[["B"]],"confidence":0.9}\n```').rows[0][0], 'B') })
-test('rate limit and entitlement enforce free three times', () => { let state = {}; for (let i = 0; i < 10; i += 1) { const next = checkRateLimit(state, 1000); assert.equal(next.allowed, true); state = { entries: next.entries } } assert.equal(checkRateLimit(state, 1000).allowed, false); assert.equal(entitlement({ freeUsed: 3, credits: 0 }).allowed, false); assert.equal(entitlement({ freeUsed: 2 }).remaining, 1) })
-test('payment plans and server-side order verification', () => { assert.equal(planByName('single').price, 290); const order = { openid: 'u', outTradeNo: 'o', amount: 290, status: 'created' }; assert.equal(verifyPaymentOrder(order, { openid: 'u', out_trade_no: 'o', amount: 290, trade_state: 'SUCCESS' }), true); assert.equal(verifyPaymentOrder(order, { openid: 'x', out_trade_no: 'o', amount: 290, trade_state: 'SUCCESS' }), false) })
-test('consumes free or paid entitlement', () => { assert.equal(applyEntitlement({ freeUsed: 1 }, 'free').freeUsed, 2); assert.equal(applyEntitlement({ credits: 1 }, 'single').credits, 0) })
-test('reserves free usage before recognition and separates product ids', () => { const first = reserveEntitlement({ freeUsed: 2 }); assert.equal(first.allowed, true); assert.equal(first.next.freeUsed, 3); assert.equal(planByName('single').productEnv, 'WX_PAY_SINGLE_PRODUCT_ID'); assert.equal(planByName('monthly').productEnv, 'WX_PAY_MONTHLY_PRODUCT_ID') })
+test('vision output keeps zeros and flags low confidence and uneven rows', () => {
+  const parsed = parseModelJson('```json\n{"headers":["姓名","金额"],"rows":[["甲","0012"]],"confidence":0.7}\n```')
+  assert.deepEqual(parsed.rows, [['甲', '0012']])
+  assert.equal(parsed.reviewRequired, true)
+  assert.equal(normalizeResult({ ...parsed, confidence: 0.9 }).reviewRequired, false)
+  assert.equal(normalizeResult({ ...parsed, rows: [[0]], confidence: 1 }).reviewRequired, true)
+  assert.throws(() => parseModelJson('{"headers":["A"],"rows":[[{}]]}'), /INVALID_TABLE_JSON/)
+})
+
+test('the rolling window frees capacity after one minute', () => {
+  let state = {}
+  for (let i = 0; i < 10; i++) {
+    state = checkRateLimit(state, 1000)
+    assert.equal(state.allowed, true)
+  }
+  assert.equal(checkRateLimit(state, 60999).allowed, false)
+  assert.equal(checkRateLimit(state, 61000).allowed, true)
+})
+
+test('active monthly, free trials and paid credits are used in order', () => {
+  const account = { freeUsed: 2, credits: 1, monthlyUntil: new Date(2000).toISOString() }
+  assert.equal(reserveEntitlement(account, 1999).reason, 'monthly')
+  const free = reserveEntitlement(account, 2000)
+  assert.equal(free.reason, 'free')
+  assert.equal(free.next.freeUsed, 3)
+  const single = reserveEntitlement(free.next, 2000)
+  assert.equal(single.reason, 'single')
+  assert.equal(single.next.credits, 0)
+  assert.equal(reserveEntitlement(single.next, 2000).allowed, false)
+  assert.equal(reserveEntitlement(account, 2000, 2).allowed, false)
+})

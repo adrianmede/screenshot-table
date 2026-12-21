@@ -1,26 +1,37 @@
-# screenshot-table
+# 截图变表格
 
-截图变表格微信小程序一期。用户拍照或选择截图，云函数把图片交给智谱视觉模型识别，前端展示可编辑预览并生成标准 `.xlsx` 文件。图片识别成功或失败后都由云函数 finally 删除临时图片。
+微信小程序，使用 Taro、React 和微信云开发。拍照或选图后，点「开始识别」才上传。智谱识别在云端完成。可横向查看各列，点表头或单元格修改，多页表格一次导出为可编辑的 `.xlsx`。编号与公式样式的内容按文本保存。置信度偏低或列数不齐时提示人工复核。
 
-## 已实现
+## 安装与构建
 
-- Taro + React 微信小程序页面
-- 智谱视觉模型只在 `recognize` 云函数调用，Key 使用云函数环境变量 `ZHIPU_API_KEY`
-- 识别结果 JSON 校验，低置信度标记人工复核
-- 每个用户免费 3 次，服务端限流。单次 2.9 元和月卡 19.9 元的订单、查单和权益发放均在 `payment` 云函数处理
-- 默认 `MOCK_PAYMENT=1` 只用于开发自测。正式环境必须接官方服务端查单并把 `MOCK_PAYMENT` 设为 `0`
-- 识别后的截图删除，页面提供隐私说明和分享卡配置
-- 预览结果写入标准 OOXML `.xlsx` 压缩包，可在 Excel/WPS 中继续编辑
+1. 使用 Node.js 18 或更高版本，在仓库根目录运行 `npm ci`、`npm run typecheck`、`npm test` 和 `npm run build:weapp`。开发时可运行 `npm run dev:weapp`。
+2. 在微信开发者工具导入仓库根目录。项目配置的 `miniprogramRoot` 为 `dist/`，`cloudfunctionRoot` 为 `cloudfunctions/`。`touristappid` 仅供占位，联调需切换到已开通云开发和虚拟支付的小程序 AppID。
+3. 在构建前按需设置 `TARO_APP_CLOUD_ENV_ID` 并重新构建，留空使用微信云开发默认环境。该值随客户端发布。所有密钥只放在云函数环境变量中。
+4. 两个云函数分别上传部署，选择云端安装依赖。使用支持原生 fetch 的 Node.js 18+ 运行时。建议 `recognize` 超时设为 60 秒，`payment` 设为 30 秒。配置云函数外网访问与微信接口所需的 IP 白名单。
+5. 在小程序管理后台按实际处理情况填写隐私保护指引，说明相机、相册、云存储和智谱识别用途。分享固定示例图，不使用页面截图。
 
-## 部署清单
+## 云端配置
 
-1. 微信开发者工具打开项目根目录，填写自己的 AppID。
-2. 开通云开发并创建环境，把 `src/app.tsx` 中的环境 ID 替换为实际值。
-3. 部署 `cloudfunctions/recognize` 和 `cloudfunctions/payment`，在云函数环境变量设置 `ZHIPU_API_KEY`、可选 `ZHIPU_VISION_MODEL`。正式虚拟支付还要设置 `WX_APPID`、`WX_APP_SECRET`、`WX_PAY_APP_KEY`、`WX_PAY_OFFER_ID`、`WX_PAY_SINGLE_PRODUCT_ID`、`WX_PAY_MONTHLY_PRODUCT_ID`、`WX_PAY_ENV`，可选设置 `WX_VIRTUAL_PAYMENT_MODE`，默认值为微信虚拟支付的 `short_series_goods`。生产环境设置 `MOCK_PAYMENT=0`。两个套餐必须使用不同的商品 ID。
-4. 创建数据库集合 `users`、`rate_limits`、`payment_orders`，按 openid 做服务端读写权限。不要给客户端直接写支付订单或权益集合的权限。
-5. 在微信支付商户后台配置商品和服务端查单凭证，先用沙箱完成一笔真实订单验证，再切正式环境。
-6. 执行 `npm install`、`npm run typecheck`、`npm test`、`npm run build:weapp`，把 `dist` 导入微信开发者工具验收。
+| 范围 | 变量及用途 |
+| --- | --- |
+| 两个云函数 | `MOCK_PAYMENT` 与 `WX_PAY_ENV` 必须一致。仅显式 `MOCK_PAYMENT=1` 走模拟支付。关闭模拟时，`WX_PAY_ENV=1` 走沙箱，`WX_PAY_ENV=0` 走正式环境 |
+| recognize | `ZHIPU_API_KEY`，可选 `ZHIPU_VISION_MODEL`，默认 `glm-4v-flash`。支付模拟不会模拟智谱，真实识别可能计费 |
+| payment | `WX_APPID`、`WX_APP_SECRET`、`WX_PAY_APP_KEY`、`WX_PAY_OFFER_ID`、`WX_PAY_SINGLE_PRODUCT_ID`、`WX_PAY_MONTHLY_PRODUCT_ID`。两个商品 ID 必须不同，AppKey 与商品配置需匹配当前环境 |
 
-## 验收边界
+- 数据集合仅服务端可读写。创建 `rate_limits`、`payment_orders` 和对应的权益集合，正式为 `users`，沙箱为 `sandbox_users`，模拟为 `mock_users`。建议测试和正式使用独立云环境。升级旧部署前先核对 `users` 是否有历史模拟权益。
+- 用户集合与限流记录按微信用户标识作为文档 ID。订单 ID 使用服务端生成的订单号。为 `payment_orders` 建升序复合索引 `openid, mode, env, needsQuery, lastListedAt` 和 `openid, status, mode`。
+- 云存储限制为仅创建者读写其本人上传的文件，禁止公共读写。云函数先返回按用户区分的上传目录，仅处理当前环境和本人对应目录的图片。提供给智谱的临时链接有效期为 90 秒。云端在成功和异常路径都尝试删除，逐文件核对状态，最多三次。未确认删除时客户端补删，失败保留文件 ID，下次打开或点「重试删除」重试。建议为 `screenshots/` 设置短期过期清理，兜底处理上传后客户端异常退出等情况。
+- 识别结果只在当前页面编辑。导出会覆盖应用本机上一份同名文件，需保存的表格请通过微信文档菜单另存。
 
-本仓库已完成代码级预验。智谱真实 Key、微信云环境、微信支付沙箱和真机相机权限需要在用户账号环境中联调，未配置这些信息时不会宣称真实链路通过。
+## 计次与补单
+
+每个用户免费 3 次，单次 290 分，月卡 1990 分、30 天不限次数。月卡有效时优先使用，续费从已有有效期末延长。否则先免费后单次。每用户每分钟最多 10 次识别请求。事务先预占可用次数，识别得到有效表格再结算，失败释放，异常中断的预占 90 秒到期。结算写入失败时不返回收费内容。
+
+支付请求使用 [微信虚拟支付](https://developers.weixin.qq.com/miniprogram/dev/api/payment/wx.requestVirtualPayment.html) 的 `short_series_goods`。订单的 `mode` 区分模拟和真实服务，真实模式包括微信沙箱。客户端支付成功后，由服务端查单校验身份、环境、金额与状态，事务内仅发放一次权益，再向微信通知发货。支付后断网可点「恢复购买」，每次轮询本人当前环境至多 20 笔待处理订单。发货通知失败可补发，重复查单不会重复发放。旧版没有模式标识的未付订单在查单时标记作废，若有历史扣款争议应按原账单人工核对。
+
+## 真机验收
+
+1. 在沙箱环境让两个云函数同时使用 `MOCK_PAYMENT=0` 和 `WX_PAY_ENV=1`。确认商品、价格和沙箱密钥后，在支持沙箱的 Android 微信测试账号操作。
+2. 使用无敏感信息的自有样图检查实际识别、免费次数、失败不扣次、云存储删除。改一处单元格并导出，在 Excel 或 WPS 里核对和另存。
+3. 沙箱真实支付一单，核对微信回单、数据库权益增量与发货状态。验证支付后断网再「恢复购买」，重复恢复时权益不增加。检查正式集合无测试权益。
+4. 现场验证前只记录本地结果。见 [复验记录](docs/反馈/2026-12-20-修复复验.md)。
